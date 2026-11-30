@@ -100,7 +100,7 @@ pero la pestaña Pedidos avisa que falta activarlo).
 ### 11.b Envío automático de mails (Edge Function)
 
 Mientras esto no esté configurado, al confirmar un pedido la web ofrece abrir el programa de
-correo de la PC con el pedido ya escrito para Sergio y Leo (no se pierde ningún pedido).
+correo de la PC con el pedido ya escrito para Sergio, Leo, Marcelo y Mauricio (no se pierde ningún pedido).
 
 1. Elegí cómo se mandan los mails (una de las dos):
    - **Resend (recomendado)**: creá cuenta en https://resend.com → *Domains* → agregá
@@ -114,7 +114,7 @@ correo de la PC con el pedido ya escrito para Sergio y Leo (no se pierde ningún
    → pegá el contenido de `supabase/functions/enviar-pedido/index.ts` → **Deploy**.
    (Dejar activado "Verify JWT": solo usuarios logueados pueden mandar pedidos.)
 
-Los destinatarios (sergio@grupoaixa.com.ar y leo@grupoaixa.com.ar) están fijos dentro de la
+Los destinatarios (sergio@, leo@, marcelo@ y mauricio@grupoaixa.com.ar) están fijos dentro de la
 función. Para cambiarlos, editá `DESTINATARIOS` en ese archivo y en `docs/app.js`.
 
 ## 12. Pedidos v2: estado "Pendiente", apartado Recibidos, borrar y editar
@@ -150,3 +150,11 @@ función. Para cambiarlos, editá `DESTINATARIOS` en ese archivo y en `docs/app.
 
 - **Orden de trabajo**: campo opcional al lado de la Obra en cada pedido; se ve en la lista, el PDF,
   el mail, se puede buscar y sus cambios quedan en el historial.
+
+## 15. Mails de pedidos también a Marcelo y Mauricio
+
+**Edge Functions → enviar-pedido** → reemplazá el código por el de
+`supabase/functions/enviar-pedido/index.ts` → **Deploy**. (Obligatorio: los destinatarios están
+fijos en la función; sin esto el mail automático sigue yendo solo a Sergio y Leo.)
+
+- Destinatarios: sergio@, leo@, marcelo@ y mauricio@grupoaixa.com.ar (también en el envío manual por el correo de la PC).

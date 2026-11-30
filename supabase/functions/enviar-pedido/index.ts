@@ -1,5 +1,5 @@
 // Edge Function: enviar-pedido
-// Envía por mail una orden de pedido a Sergio y Leo.
+// Envía por mail una orden de pedido a Sergio, Leo, Marcelo y Mauricio.
 //
 // La web la llama con el pedido_id recién creado. La función lee el pedido
 // con el JWT del usuario logueado (respeta RLS: solo Admin/Sergio/Leo), arma
@@ -13,7 +13,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { SMTPClient } from "https://deno.land/x/denomailer@1.6.0/mod.ts";
 
-const DESTINATARIOS = ["sergio@grupoaixa.com.ar", "leo@grupoaixa.com.ar"];
+const DESTINATARIOS = ["sergio@grupoaixa.com.ar", "leo@grupoaixa.com.ar", "marcelo@grupoaixa.com.ar", "mauricio@grupoaixa.com.ar"];
 
 const cors = {
   "Access-Control-Allow-Origin": "*",

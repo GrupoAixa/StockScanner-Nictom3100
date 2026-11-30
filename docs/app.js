@@ -1049,7 +1049,7 @@ function alertActionHtml(p) {
 // (módulo unificado con Aixa Pedidos; tablas en supabase/pedidos.sql)
 // ══════════════════════════════════════════════════════════════
 
-const DESTINATARIOS_PEDIDO = ["sergio@grupoaixa.com.ar", "leo@grupoaixa.com.ar"];
+const DESTINATARIOS_PEDIDO = ["sergio@grupoaixa.com.ar", "leo@grupoaixa.com.ar", "marcelo@grupoaixa.com.ar", "mauricio@grupoaixa.com.ar"];
 const UNIDADES = ["Unidades", "Metros", "Metros cuadrados", "Kg", "Litros", "Cajas", "Paquetes", "Placas", "Rollos", "Juegos"];
 const CATEGORIAS_PEDIDO = ["Herraje", "Placa de Melamina", "Aluminio", "Estructura", "Silla", "Tornillería", "Insumos de taller", "Otro"];
 
@@ -1677,7 +1677,7 @@ async function guardarEdicionPedido(items) {
   $("#pedido-modal").classList.add("hidden");
   pedidoEditando = null;
   toast(`✓ Pedido #${ped.id} actualizado`);
-  if (esAbierto(ped) && confirm(`¿Reenviar el mail del pedido #${ped.id} corregido a Sergio y Leo?`)) {
+  if (esAbierto(ped) && confirm(`¿Reenviar el mail del pedido #${ped.id} corregido a Sergio, Leo, Marcelo y Mauricio?`)) {
     await enviarMailPedido(ped.id);
   }
 }
@@ -1727,7 +1727,7 @@ async function borrarPedido(id) {
 async function enviarMailPedido(pedidoId) {
   const { data, error } = await sb.functions.invoke("enviar-pedido", { body: { pedido_id: pedidoId } });
   if (!error && data?.ok) {
-    toast(`✉ Pedido #${pedidoId} enviado a Sergio y Leo`);
+    toast(`✉ Pedido #${pedidoId} enviado a Sergio, Leo, Marcelo y Mauricio`);
   } else {
     let detalle = data?.error || error?.message || "error desconocido";
     try {
