@@ -31,6 +31,8 @@ const state = {
   hasOcultos: false,       // ídem (columna productos.oculto)
   hasOT: false,            // se corrió supabase/v5_orden_trabajo_pedidos.sql (columna orden_trabajo)
   stockVista: "activos",   // Inventario: activos | ocultos
+  hasReservas: false,      // se corrió supabase/v6_reservas_maderogest.sql (reservas de obras de MaderoGest)
+  reservas: [],            // reservas activas: material apartado para una obra, todavía en el pañol
   hasHistPedidos: false,   // se corrió supabase/v4_leo_edita_historial_pedidos.sql
   histPedidos: [],         // cambios en pedidos (tabla pedidos_historial)
   histPedidoId: null,      // Historial filtrado a un solo pedido
@@ -156,6 +158,7 @@ function subscribeRealtime() {
     .channel("stock-changes")
     .on("postgres_changes", { event: "*", schema: "public", table: "productos" }, onRemoteChange)
     .on("postgres_changes", { event: "*", schema: "public", table: "movimientos" }, onRemoteChange);
+  if (state.hasReservas) ch = ch.on("postgres_changes", { event: "*", schema: "public", table: "reservas" }, onRemoteChange);
   if (state.hasPedidos) {
     ch = ch
       .on("postgres_changes", { event: "*", schema: "public", table: "pedidos" }, onRemoteChange)
@@ -189,8 +192,12 @@ async function reloadFromRemote() {
 
 // ── Data loading ─────────────────────────────────────────────
 async function loadProductos() {
-  const { data, error } = await sb.from("productos").select("*").order("nombre");
+  const [{ data, error }, res] = await Promise.all([
+    sb.from("productos").select("*").order("nombre"),
+    state.hasReservas ? sb.from("reservas").select("*").eq("estado", "activa").order("creado") : Promise.resolve({ data: [] }),
+  ]);
   if (!error) state.productos = data || [];
+  if (!res.error) state.reservas = res.data || [];
   if (state.hasPedidos) fillDatalists();
 }
 
@@ -236,8 +243,16 @@ function renderCurrentTab() {
   renderers[state.currentTab]?.();
 }
 
-// Productos bajo el mínimo que generan alerta (los ocultos no avisan)
-const enAlerta = (p) => !p.oculto && p.stock <= p.stock_min;
+// Reservas de obras de MaderoGest: el material sigue en el pañol pero ya está apartado
+const reservasDe = (codigo) => state.reservas.filter((r) => r.codigo === codigo);
+const reservadoDe = (codigo) => reservasDe(codigo).reduce((s, r) => s + r.cantidad, 0);
+const disponibleDe = (p) => p.stock - reservadoDe(p.codigo);
+function detalleReservas(codigo) {
+  return reservasDe(codigo).map((r) => `${r.obra_nombre || "Obra"}: ${r.cantidad}`).join(" · ");
+}
+
+// Productos bajo el mínimo que generan alerta (los ocultos no avisan). Cuenta lo disponible (stock menos reservado).
+const enAlerta = (p) => !p.oculto && disponibleDe(p) <= p.stock_min;
 
 function refreshAlertBadge() {
   const count = state.productos.filter(enAlerta).length;
@@ -435,7 +450,7 @@ function renderStock() {
       <thead>
         <tr>
           <th>Código</th><th>Nombre</th><th>Categoría</th>
-          <th class="center">Stock</th><th class="center">Mín.</th>
+          <th class="center">Stock</th>${state.hasReservas ? `<th class="center" title="Apartado para obras de MaderoGest (se descuenta al entregarlas)">Reservado</th><th class="center">Disponible</th>` : ""}<th class="center">Mín.</th>
           <th class="center">Precio</th><th class="center">Estado</th><th class="center">Acciones</th>
         </tr>
       </thead>
@@ -466,7 +481,7 @@ function renderStockRows() {
     .sort((a, b) => a.nombre.localeCompare(b.nombre));
 
   if (!rows.length) {
-    tbody.innerHTML = `<tr><td colspan="8" class="center" style="color:var(--fg2);padding:24px">${
+    tbody.innerHTML = `<tr><td colspan="${state.hasReservas ? 10 : 8}" class="center" style="color:var(--fg2);padding:24px">${
       verOcultos
         ? "No hay productos ocultos. Usá 🙈 en la lista de Activos para ocultar los que casi no se usan (dejan de aparecer en las alertas)."
         : "No hay productos para mostrar."
@@ -476,14 +491,17 @@ function renderStockRows() {
 
   tbody.innerHTML = rows
     .map((p) => {
-      const estado = p.stock > p.stock_min ? "ok" : p.stock > 0 ? "low" : "empty";
+      const disp = disponibleDe(p);
+      const reservado = reservadoDe(p.codigo);
+      const estado = disp > p.stock_min ? "ok" : disp > 0 ? "low" : "empty";
       const estadoLabel = estado === "ok" ? "✓  OK" : estado === "low" ? "⚠  Bajo" : "✕  Sin stock";
       return `
         <tr class="estado-${estado}">
           <td>${escapeHtml(p.codigo)}</td>
-          <td>${escapeHtml(p.nombre)}</td>
+          <td>${escapeHtml(p.nombre)}${reservado ? `<div style="font-size:11px;color:var(--fg2)">🔒 Reservado para: ${escapeHtml(detalleReservas(p.codigo))}</div>` : ""}</td>
           <td>${escapeHtml(p.categoria || "—")}</td>
           <td class="center">${p.stock}</td>
+          ${state.hasReservas ? `<td class="center" title="${escapeHtml(detalleReservas(p.codigo))}">${reservado || "—"}</td><td class="center"><b>${disp}</b></td>` : ""}
           <td class="center">${p.stock_min}</td>
           <td class="center">${formatMoney(p.precio)}</td>
           <td class="center">${estadoLabel}</td>
@@ -1022,6 +1040,7 @@ function renderAlertas() {
           </div>
           <div class="alert-nums">
             <div class="grp"><div class="lbl">STOCK</div><div class="val" style="color:${color}">${p.stock}</div></div>
+            ${reservadoDe(p.codigo) ? `<div class="grp" title="${escapeHtml(detalleReservas(p.codigo))}"><div class="lbl">RESERVADO</div><div class="val" style="color:var(--fg2)">${reservadoDe(p.codigo)}</div></div><div class="grp"><div class="lbl">DISPONIBLE</div><div class="val" style="color:${color}">${disponibleDe(p)}</div></div>` : ""}
             <div class="grp"><div class="lbl">MÍNIMO</div><div class="val" style="color:var(--fg2)">${p.stock_min}</div></div>
           </div>
           <div class="alert-action">${alertActionHtml(p)}</div>
@@ -1091,7 +1110,7 @@ function inferirDatos(nombre) {
 }
 
 async function detectSchema() {
-  const [a, b, c, d, e, f, g] = await Promise.all([
+  const [a, b, c, d, e, f, g, h] = await Promise.all([
     sb.from("pedidos").select("id").limit(1),
     sb.from("productos").select("marca,cant_reposicion").limit(1),
     sb.from("pedidos").select("pedido_por").limit(1),
@@ -1099,7 +1118,9 @@ async function detectSchema() {
     sb.from("productos").select("oculto").limit(1),
     sb.from("pedidos_historial").select("id").limit(1),
     sb.from("pedidos").select("orden_trabajo").limit(1),
+    sb.from("reservas").select("id").limit(1),
   ]);
+  state.hasReservas = !h.error;
   state.hasPedidos = !a.error;
   state.hasProdExtras = !b.error;
   state.hasPedidosV2 = !c.error;
@@ -1177,7 +1198,7 @@ function sugerirItem(p) {
   const prev = ultimoPedidoItemDe(p.codigo);
   let cantidad;
   // bajo el mínimo: se pide lo que falta para llegar al mínimo (editable en el pedido)
-  if (p.stock <= p.stock_min) cantidad = Math.max(1, p.stock_min - p.stock);
+  if (disponibleDe(p) <= p.stock_min) cantidad = Math.max(1, p.stock_min - disponibleDe(p));
   else if (p.cant_reposicion > 0) cantidad = p.cant_reposicion;
   else if (prev) cantidad = Number(prev.item.cantidad);
   else cantidad = Math.max(1, (p.stock_min || 0) * 2 - (p.stock || 0));
