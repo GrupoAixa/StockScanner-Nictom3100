@@ -158,3 +158,18 @@ función. Para cambiarlos, editá `DESTINATARIOS` en ese archivo y en `docs/app.
 fijos en la función; sin esto el mail automático sigue yendo solo a Sergio y Leo.)
 
 - Destinatarios: sergio@, leo@, marcelo@ y mauricio@grupoaixa.com.ar (también en el envío manual por el correo de la PC).
+
+## 16. v7: ARCHIVOS ADJUNTOS en pedidos (planos, fotos, PDF, DWG, STL…)
+
+1. **SQL Editor → New query** → pegá `supabase/v7_archivos_pedidos.sql` → **Run**. No borra datos.
+   Crea el bucket privado `pedidos-archivos` (Storage) y la tabla `pedido_archivos`.
+2. (Para que el mail liste los archivos) **Edge Functions → enviar-pedido** → reemplazá el código
+   por el de `supabase/functions/enviar-pedido/index.ts` → **Deploy**.
+
+- **Subir**: en la ventana del pedido (nuevo o editando), sección "📎 Archivos / planos": botón o
+  arrastrar. También con el botón 📎 de cada pedido en la lista, sin abrirlo (sirve en cualquier estado).
+- **Abrir / Descargar**: debajo de los insumos de cada pedido. Imágenes y PDF se abren en el navegador;
+  DWG, STL, etc. se descargan con su nombre original.
+- **Quitar**: quien lo subió, Admin o Sergio. Subir y quitar queda en el historial del pedido.
+- Máximo 50 MB por archivo; 1 GB en total en el plan gratuito (Storage → ver uso).
+- Los archivos son privados: solo los ven los usuarios logueados, con links que vencen en 5 minutos.

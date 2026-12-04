@@ -36,6 +36,7 @@ const state = {
   hasHistPedidos: false,   // se corrió supabase/v4_leo_edita_historial_pedidos.sql
   histPedidos: [],         // cambios en pedidos (tabla pedidos_historial)
   histPedidoId: null,      // Historial filtrado a un solo pedido
+  hasArchivos: false,      // se corrió supabase/v7_archivos_pedidos.sql (archivos adjuntos en pedidos)
 };
 
 // ── Helpers ──────────────────────────────────────────────────
@@ -164,6 +165,7 @@ function subscribeRealtime() {
       .on("postgres_changes", { event: "*", schema: "public", table: "pedidos" }, onRemoteChange)
       .on("postgres_changes", { event: "*", schema: "public", table: "pedido_items" }, onRemoteChange);
   }
+  if (state.hasArchivos) ch = ch.on("postgres_changes", { event: "*", schema: "public", table: "pedido_archivos" }, onRemoteChange);
   realtimeChannel = ch.subscribe();
 }
 
@@ -1110,7 +1112,7 @@ function inferirDatos(nombre) {
 }
 
 async function detectSchema() {
-  const [a, b, c, d, e, f, g, h] = await Promise.all([
+  const [a, b, c, d, e, f, g, h, i] = await Promise.all([
     sb.from("pedidos").select("id").limit(1),
     sb.from("productos").select("marca,cant_reposicion").limit(1),
     sb.from("pedidos").select("pedido_por").limit(1),
@@ -1119,7 +1121,10 @@ async function detectSchema() {
     sb.from("pedidos_historial").select("id").limit(1),
     sb.from("pedidos").select("orden_trabajo").limit(1),
     sb.from("reservas").select("id").limit(1),
+    sb.from("pedido_archivos").select("id").limit(1),
   ]);
+  state.hasArchivos = !i.error;
+  if (!state.hasArchivos) console.warn("[v7] Falta ejecutar supabase/v7_archivos_pedidos.sql");
   state.hasReservas = !h.error;
   state.hasPedidos = !a.error;
   state.hasProdExtras = !b.error;
@@ -1138,9 +1143,10 @@ async function detectSchema() {
 async function loadPedidos() {
   if (!state.hasPedidos) return;
   // todos los abiertos (para no perder alertas) + los últimos 300 cerrados
+  const sel = state.hasArchivos ? "*, pedido_items(*), pedido_archivos(*)" : "*, pedido_items(*)";
   const [abiertos, cerrados] = await Promise.all([
-    sb.from("pedidos").select("*, pedido_items(*)").in("estado", ESTADOS_ABIERTOS).order("id", { ascending: false }),
-    sb.from("pedidos").select("*, pedido_items(*)").in("estado", ["Recibido", "Cancelado"]).order("id", { ascending: false }).limit(300),
+    sb.from("pedidos").select(sel).in("estado", ESTADOS_ABIERTOS).order("id", { ascending: false }),
+    sb.from("pedidos").select(sel).in("estado", ["Recibido", "Cancelado"]).order("id", { ascending: false }).limit(300),
   ]);
   if (abiertos.error || cerrados.error) return;
   state.pedidos = [...abiertos.data, ...cerrados.data].sort((a, b) => b.id - a.id);
@@ -1344,6 +1350,7 @@ function abrirPedidoModal({ origen, items, proveedor = "", categoria = "" }) {
   $("#ped-obs").value = "";
   $("#ped-items").innerHTML = "";
   items.forEach(agregarFilaItem);
+  resetArchivosModal(null);
   $("#ped-mail-hint").classList.remove("hidden");
   $("#ped-confirm").textContent = TXT_CONFIRMAR;
   $("#ped-confirm").disabled = false;
@@ -1375,6 +1382,7 @@ function abrirEditarPedido(id) {
   $("#ped-items").innerHTML = "";
   (ped.pedido_items || []).forEach(agregarFilaItem);
   if (!(ped.pedido_items || []).length) agregarFilaItem({});
+  resetArchivosModal(ped);
   $("#ped-mail-hint").classList.add("hidden");
   $("#ped-confirm").textContent = TXT_GUARDAR;
   $("#ped-confirm").disabled = false;
@@ -1571,8 +1579,10 @@ $("#ped-add-item").addEventListener("click", () => {
   $("#ped-items .ped-item-row:last-child .pi-desc").focus();
 });
 $("#ped-cancel").addEventListener("click", () => {
+  if (archNuevos.length && !confirm(`Elegiste ${archNuevos.length} archivo${archNuevos.length > 1 ? "s" : ""} que todavía no se subieron.\n\n¿Cerrar igual sin guardar?`)) return;
   $("#pedido-modal").classList.add("hidden");
   pedidoEditando = null;
+  archNuevos = [];
 });
 
 $("#ped-confirm").addEventListener("click", async () => {
@@ -1639,9 +1649,11 @@ $("#ped-confirm").addEventListener("click", async () => {
     return alert(`No se pudieron guardar los ítems del pedido.\n\nDetalle: ${itErr.message}`);
   }
 
+  const errArch = await guardarArchivosModal(ped.id);
   $("#pedido-modal").classList.add("hidden");
   btn.textContent = TXT_CONFIRMAR;
   toast(`✓ Pedido #${ped.id} registrado. Enviando mail…`);
+  if (errArch.length) alert(`El pedido #${ped.id} se guardó, pero no se pudieron subir algunos archivos:\n\n${errArch.join("\n")}\n\nPodés volver a subirlos con el botón 📎 del pedido.`);
 
   await loadPedidos();
   refreshAlertBadge();
@@ -1686,6 +1698,7 @@ async function guardarEdicionPedido(items) {
         if (error) errores.push(`Agregar "${it.descripcion}": ${error.message}`);
       }
     }
+    errores.push(...(await guardarArchivosModal(ped.id, ped)));
   }
 
   btn.disabled = false;
@@ -1729,6 +1742,7 @@ async function borrarPedido(id) {
       `¿BORRAR definitivamente el pedido #${id}?\n\n` +
         `Se elimina con todos sus ítems y no se puede deshacer.` +
         (llego ? `\n\nOjo: el stock que ya se sumó al recibirlo NO se descuenta (si hace falta, corregilo en Inventario).` : "") +
+        (archivosDe(ped).length ? `\n\nTambién se borran sus ${archivosDe(ped).length} archivo(s) adjunto(s).` : "") +
         `\n\nSi solo no se va a pedir, mejor usá ✕ Cancelar (queda en el historial).`
     )
   )
@@ -1737,6 +1751,12 @@ async function borrarPedido(id) {
   if (error) return alert(`No se pudo borrar.\n\nDetalle: ${error.message}`);
   if (!data?.length) {
     return alert("La base no permitió borrar el pedido.\n\nFalta ejecutar supabase/pedidos_v2.sql en Supabase, o tu usuario no tiene permiso.");
+  }
+  // los archivos de Storage no se borran solos con el pedido
+  const paths = archivosDe(ped).map((a) => a.path);
+  if (paths.length) {
+    const { error: eSt } = await sb.storage.from(BUCKET_ARCHIVOS).remove(paths);
+    if (eSt) console.warn("[archivos] no se pudieron borrar de Storage:", eSt.message);
   }
   toast(`🗑 Pedido #${id} borrado`);
   await loadPedidos();
@@ -1796,6 +1816,9 @@ function textoPedido(ped) {
       )
       .join("\n") +
     (ped.obs ? `\n\nObservaciones: ${ped.obs}` : "") +
+    (archivosDe(ped).length
+      ? `\n\nArchivos adjuntos (abrirlos o descargarlos desde StockScanner → Pedidos):\n${archivosDe(ped).map((a) => `- ${a.nombre} (${fmtTamano(a.tamano)})`).join("\n")}`
+      : "") +
     `\n\n— StockScanner Grupo Aixa`
   );
 }
@@ -1809,6 +1832,264 @@ function abrirMailto(pedidoId) {
     (items.length === 1 ? `${items[0].cantidad} ${items[0].unidad} de ${items[0].descripcion}` : `${items.length} insumos`);
   window.location.href =
     `mailto:${DESTINATARIOS_PEDIDO.join(",")}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(textoPedido(ped))}`;
+}
+
+// ── Archivos adjuntos de pedidos (planos, fotos, PDF, DWG, STL…) ──
+// Se guardan en Supabase Storage (bucket privado) + tabla pedido_archivos (supabase/v7_archivos_pedidos.sql).
+// Cualquiera sube; borra quien lo subió, Admin o Sergio (mismas reglas en la base).
+const BUCKET_ARCHIVOS = "pedidos-archivos";
+const MAX_ARCHIVO = 50 * 1024 * 1024; // 50 MB: límite del plan gratuito de Supabase
+// Lo que el navegador puede mostrar; el resto (DWG, STL, Excel…) solo se descarga
+const VISIBLE_EN_NAVEGADOR = /^(image\/(png|jpe?g|gif|webp|bmp|svg\+xml)|application\/pdf|text\/plain)$/i;
+
+const archivosDe = (ped) => [...(ped?.pedido_archivos || [])].sort((a, b) => a.id - b.id);
+const puedeBorrarArchivo = (a) => puedeBorrar() || (a.subido_uid && a.subido_uid === state.sessionUserId);
+
+function fmtTamano(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.ceil(n / 1024)} KB`;
+  return `${fmtNum(n / 1024 / 1024)} MB`;
+}
+
+function iconoArchivo(nombre, tipo = "") {
+  const ext = (nombre.split(".").pop() || "").toLowerCase();
+  if (tipo.startsWith("image/") || ["jpg", "jpeg", "png", "gif", "webp", "bmp"].includes(ext)) return "🖼";
+  if (ext === "pdf") return "📄";
+  if (["dwg", "dxf", "stl", "step", "stp", "skp", "3dm", "obj"].includes(ext)) return "📐";
+  return "📎";
+}
+
+// Nombre seguro para la ruta en Storage (el original se guarda en la tabla)
+function nombreSeguro(nombre) {
+  return sinAcentos(nombre).replace(/[^A-Za-z0-9._-]+/g, "_").replace(/_+/g, "_").slice(-80) || "archivo";
+}
+
+// Sube archivos a un pedido. Devuelve la lista de errores (vacía si salió todo bien).
+async function subirArchivos(pedidoId, files) {
+  const errores = [];
+  for (const f of files) {
+    if (f.size > MAX_ARCHIVO) {
+      errores.push(`"${f.name}" pesa ${fmtTamano(f.size)} (máximo 50 MB)`);
+      continue;
+    }
+    const path = `${pedidoId}/${Date.now()}_${Math.random().toString(36).slice(2, 7)}_${nombreSeguro(f.name)}`;
+    const tipo = f.type || "application/octet-stream";
+    const { error: eUp } = await sb.storage.from(BUCKET_ARCHIVOS).upload(path, f, { contentType: tipo, upsert: false });
+    if (eUp) { errores.push(`"${f.name}": ${eUp.message}`); continue; }
+    const { error: eDb } = await sb.from("pedido_archivos").insert({ pedido_id: pedidoId, nombre: f.name, path, tipo, tamano: f.size });
+    if (eDb) {
+      await sb.storage.from(BUCKET_ARCHIVOS).remove([path]); // que no quede un archivo huérfano
+      errores.push(`"${f.name}": ${eDb.message}`);
+    }
+  }
+  return errores;
+}
+
+async function quitarArchivo(a) {
+  // primero el archivo (la base revisa el permiso), después el registro
+  const { data, error: eSt } = await sb.storage.from(BUCKET_ARCHIVOS).remove([a.path]);
+  if (eSt) return eSt.message;
+  if (!data?.length) {
+    // sin permiso, o ya no estaba en Storage: si no está, igual se limpia el registro
+    const { data: sigue } = await sb.storage.from(BUCKET_ARCHIVOS).list(a.path.split("/")[0], { search: a.path.split("/").pop() });
+    if (sigue?.length) return "no tenés permiso para quitar este archivo";
+  }
+  const { data: del, error } = await sb.from("pedido_archivos").delete().eq("id", a.id).select("id");
+  if (error) return error.message;
+  if (!del?.length) return "no tenés permiso para quitar este archivo";
+  return null;
+}
+
+// Link temporal (5 min). descargar=true → baja el archivo con su nombre original.
+async function linkArchivo(a, descargar) {
+  const { data, error } = await sb.storage
+    .from(BUCKET_ARCHIVOS)
+    .createSignedUrl(a.path, 300, descargar ? { download: a.nombre } : undefined);
+  if (error || !data?.signedUrl) throw new Error(error?.message || "no se pudo generar el link");
+  return data.signedUrl;
+}
+
+function buscarArchivo(id) {
+  for (const p of state.pedidos) {
+    const a = (p.pedido_archivos || []).find((x) => x.id === id);
+    if (a) return a;
+  }
+  return null;
+}
+
+async function abrirArchivo(a) {
+  // la pestaña se abre ya (si se abre después del await, el navegador la bloquea)
+  const win = window.open("", "_blank");
+  try {
+    const url = await linkArchivo(a, false);
+    if (win) win.location.href = url;
+    else window.location.href = url;
+  } catch (e) {
+    win?.close();
+    alert(`No se pudo abrir "${a.nombre}".\n\nDetalle: ${e.message}`);
+  }
+}
+
+async function descargarArchivo(a) {
+  try {
+    const url = await linkArchivo(a, true);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = a.nombre;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } catch (e) {
+    alert(`No se pudo descargar "${a.nombre}".\n\nDetalle: ${e.message}`);
+  }
+}
+
+// Lista de archivos dentro de la fila del pedido
+function archivosHtml(p) {
+  const arch = archivosDe(p);
+  if (!arch.length) return "";
+  return `<div class="ped-archivos">${arch
+    .map((a) => {
+      const visible = VISIBLE_EN_NAVEGADOR.test(a.tipo || "");
+      return `<div class="ped-arch" title="Subido por ${escapeHtml(a.subido_por || "—")} el ${new Date(a.fecha).toLocaleString("es-AR")}">
+        <span class="pa-nombre">${iconoArchivo(a.nombre, a.tipo)} ${escapeHtml(a.nombre)}</span>
+        <span class="muted">${fmtTamano(a.tamano)}</span>
+        ${visible ? `<button class="pa-btn" data-arch="abrir" data-aid="${a.id}" title="Ver en el navegador">Abrir</button>` : ""}
+        <button class="pa-btn" data-arch="bajar" data-aid="${a.id}" title="Descargar con su nombre original">⬇ Descargar</button>
+        ${puedeBorrarArchivo(a) ? `<button class="pa-btn pa-del" data-arch="quitar" data-aid="${a.id}" title="Quitar archivo">✕</button>` : ""}
+      </div>`;
+    })
+    .join("")}</div>`;
+}
+
+async function onClickArchivo(accion, id) {
+  const a = buscarArchivo(id);
+  if (!a) return;
+  if (accion === "abrir") return abrirArchivo(a);
+  if (accion === "bajar") return descargarArchivo(a);
+  if (accion === "quitar") {
+    if (!confirm(`¿Quitar el archivo "${a.nombre}" del pedido #${a.pedido_id}?\n\nSe borra definitivamente.`)) return;
+    const err = await quitarArchivo(a);
+    if (err) return alert(`No se pudo quitar "${a.nombre}".\n\nDetalle: ${err}`);
+    toast(`🗑 Archivo "${a.nombre}" quitado`);
+    await loadPedidos();
+    renderCurrentTab();
+  }
+}
+
+// Botón 📎 de la fila: subir archivos directo, sin abrir el pedido (sirve en cualquier estado)
+function elegirYSubirArchivos(pedidoId) {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.multiple = true;
+  input.addEventListener("change", async () => {
+    const files = [...input.files];
+    if (!files.length) return;
+    toast(`⏳ Subiendo ${files.length} archivo${files.length > 1 ? "s" : ""} al pedido #${pedidoId}…`);
+    const errores = await subirArchivos(pedidoId, files);
+    await loadPedidos();
+    renderCurrentTab();
+    const ok = files.length - errores.length;
+    if (ok) toast(`📎 ${ok} archivo${ok > 1 ? "s" : ""} subido${ok > 1 ? "s" : ""} al pedido #${pedidoId}`);
+    if (errores.length) alert(`No se pudieron subir algunos archivos:\n\n${errores.join("\n")}`);
+  });
+  input.click();
+}
+
+// ── Archivos dentro de la ventana del pedido (nuevo o editando) ──
+// Los nuevos se suben al confirmar; los ya subidos marcados con ✕ se quitan al guardar.
+let archNuevos = [];          // File[] elegidos, todavía sin subir
+let archQuitar = new Set();   // ids de archivos ya subidos a quitar al guardar
+
+function resetArchivosModal(ped = null) {
+  archNuevos = [];
+  archQuitar = new Set();
+  $("#ped-arch-wrap").classList.toggle("hidden", !state.hasArchivos);
+  renderArchivosModal(ped);
+}
+
+function renderArchivosModal(ped = pedidoEditando) {
+  const existentes = archivosDe(ped).filter((a) => !archQuitar.has(a.id));
+  const filas = [
+    ...existentes.map(
+      (a) => `<div class="ped-arch">
+        <span class="pa-nombre">${iconoArchivo(a.nombre, a.tipo)} ${escapeHtml(a.nombre)}</span>
+        <span class="muted">${fmtTamano(a.tamano)} · subido por ${escapeHtml(a.subido_por || "—")}</span>
+        <button type="button" class="pa-btn" data-march="bajar" data-aid="${a.id}">⬇ Descargar</button>
+        ${puedeBorrarArchivo(a) ? `<button type="button" class="pa-btn pa-del" data-march="quitar" data-aid="${a.id}" title="Se quita al guardar">✕</button>` : ""}
+      </div>`
+    ),
+    ...archNuevos.map(
+      (f, i) => `<div class="ped-arch pa-nuevo">
+        <span class="pa-nombre">${iconoArchivo(f.name, f.type)} ${escapeHtml(f.name)}</span>
+        <span class="muted">${fmtTamano(f.size)} · se sube al ${pedidoEditando ? "guardar" : "confirmar"}</span>
+        <button type="button" class="pa-btn pa-del" data-mnuevo="${i}" title="No subir este archivo">✕</button>
+      </div>`
+    ),
+  ];
+  $("#ped-arch-list").innerHTML = filas.join("") || `<p class="muted" style="margin:4px 0">Sin archivos.</p>`;
+  $all("[data-march]", $("#ped-arch-list")).forEach((b) =>
+    b.addEventListener("click", () => {
+      const a = archivosDe(ped).find((x) => x.id === Number(b.dataset.aid));
+      if (!a) return;
+      if (b.dataset.march === "bajar") return descargarArchivo(a);
+      archQuitar.add(a.id);
+      renderArchivosModal(ped);
+    })
+  );
+  $all("[data-mnuevo]", $("#ped-arch-list")).forEach((b) =>
+    b.addEventListener("click", () => {
+      archNuevos.splice(Number(b.dataset.mnuevo), 1);
+      renderArchivosModal(ped);
+    })
+  );
+}
+
+function agregarArchivosModal(files) {
+  const grandes = files.filter((f) => f.size > MAX_ARCHIVO);
+  if (grandes.length) alert(`Estos archivos superan los 50 MB y no se pueden subir:\n\n${grandes.map((f) => `· ${f.name} (${fmtTamano(f.size)})`).join("\n")}`);
+  archNuevos.push(...files.filter((f) => f.size <= MAX_ARCHIVO));
+  renderArchivosModal();
+}
+
+$("#ped-arch-input").addEventListener("change", (e) => {
+  agregarArchivosModal([...e.target.files]);
+  e.target.value = "";
+});
+$("#ped-arch-elegir").addEventListener("click", () => $("#ped-arch-input").click());
+const zonaArch = $("#ped-arch-wrap");
+["dragenter", "dragover"].forEach((ev) =>
+  zonaArch.addEventListener(ev, (e) => {
+    e.preventDefault();
+    zonaArch.classList.add("pa-drag");
+  })
+);
+["dragleave", "drop"].forEach((ev) => zonaArch.addEventListener(ev, () => zonaArch.classList.remove("pa-drag")));
+zonaArch.addEventListener("drop", (e) => {
+  e.preventDefault();
+  agregarArchivosModal([...(e.dataTransfer?.files || [])]);
+});
+// un archivo soltado fuera de la zona no debe hacer que el navegador lo abra y se salga de la app
+["dragover", "drop"].forEach((ev) => window.addEventListener(ev, (e) => e.preventDefault()));
+
+// Aplica los cambios de archivos de la ventana del pedido. Devuelve errores.
+async function guardarArchivosModal(pedidoId, ped = null) {
+  if (!state.hasArchivos) return [];
+  const errores = [];
+  for (const id of archQuitar) {
+    const a = archivosDe(ped).find((x) => x.id === id);
+    if (!a) continue;
+    const err = await quitarArchivo(a);
+    if (err) errores.push(`Quitar "${a.nombre}": ${err}`);
+  }
+  if (archNuevos.length) {
+    $("#ped-confirm").textContent = `Subiendo ${archNuevos.length} archivo${archNuevos.length > 1 ? "s" : ""}…`;
+    errores.push(...(await subirArchivos(pedidoId, archNuevos)));
+  }
+  archNuevos = [];
+  archQuitar = new Set();
+  return errores;
 }
 
 // ── Pestañas PEDIDOS (abiertos) y RECIBIDOS (archivo) ───────
@@ -1922,7 +2203,7 @@ function renderPedidoRows() {
     if (enArchivo === esAbierto(p)) return false; // abiertos en Pedidos, cerrados en Recibidos
     if (f !== "abiertos" && f !== "archivo" && p.estado !== f) return false;
     if (!q) return true;
-    const hay = [p.id, p.obra, p.orden_trabajo, p.proveedor, p.categoria, p.usuario, p.obs, ...(p.pedido_items || []).map((i) => `${i.descripcion} ${i.codigo} ${i.marca} ${i.color}`)]
+    const hay = [p.id, p.obra, p.orden_trabajo, p.proveedor, p.categoria, p.usuario, p.obs, ...(p.pedido_items || []).map((i) => `${i.descripcion} ${i.codigo} ${i.marca} ${i.color}`), ...archivosDe(p).map((a) => a.nombre)]
       .join(" ")
       .toLowerCase();
     return hay.includes(q);
@@ -1956,7 +2237,7 @@ function renderPedidoRows() {
         <tr>
           <td>${p.id}${p.urgencia === "Urgente" ? ' <span class="badge badge-red">URG</span>' : ""}</td>
           <td style="white-space:nowrap">${new Date(p.fecha).toLocaleDateString("es-AR")}<br><span class="muted">${p.origen === "alerta" ? "⚠ por alerta" : "✎ manual"}</span></td>
-          <td>${items}${p.obs ? `<div class="muted">📝 ${escapeHtml(p.obs)}</div>` : ""}</td>
+          <td>${items}${p.obs ? `<div class="muted">📝 ${escapeHtml(p.obs)}</div>` : ""}${archivosHtml(p)}</td>
           <td>${p.obra ? `<b>${escapeHtml(p.obra)}</b>` : p.orden_trabajo ? "" : "—"}${p.orden_trabajo ? `${p.obra ? "<br>" : ""}<span class="muted">OT N° ${escapeHtml(p.orden_trabajo)}</span>` : ""}</td>
           <td>${escapeHtml(p.categoria || "—")}</td>
           <td>${escapeHtml(p.proveedor || "—")}</td>
@@ -1969,6 +2250,7 @@ function renderPedidoRows() {
             ${!esAbierto(p) ? `<button class="icon-btn" data-act="reabrir" data-id="${p.id}" title="Reabrir el pedido (ej: el proveedor trae el resto otro día)">↺ Reabrir</button>` : ""}
             ${puedeEditar(p) ? `<button class="icon-btn" data-act="editar" data-id="${p.id}" title="Editar pedido">✎</button>` : ""}
             <button class="icon-btn" data-act="pdf" data-id="${p.id}" title="Descargar orden en PDF">⬇ PDF</button>
+            ${state.hasArchivos ? `<button class="icon-btn" data-act="adjuntar" data-id="${p.id}" title="Subir archivos a este pedido (planos, fotos, PDF, DWG, STL…)">📎${archivosDe(p).length ? ` ${archivosDe(p).length}` : ""}</button>` : ""}
             ${state.hasHistPedidos ? `<button class="icon-btn" data-act="historial" data-id="${p.id}" title="Ver quién modificó este pedido">⏱</button>` : ""}
             ${esAbierto(p) ? `<button class="icon-btn" data-act="mail" data-id="${p.id}" title="Volver a enviar el mail">✉</button>` : ""}
             ${esAbierto(p) ? `<button class="icon-btn danger" data-act="cancelar" data-id="${p.id}" title="Cancelar pedido">✕</button>` : ""}
@@ -1990,7 +2272,11 @@ function renderPedidoRows() {
       if (b.dataset.act === "editar") abrirEditarPedido(id);
       if (b.dataset.act === "borrar") borrarPedido(id);
       if (b.dataset.act === "historial") verHistorialPedido(id);
+      if (b.dataset.act === "adjuntar") elegirYSubirArchivos(id);
     })
+  );
+  $all("[data-arch]", tbody).forEach((b) =>
+    b.addEventListener("click", () => onClickArchivo(b.dataset.arch, Number(b.dataset.aid)))
   );
 }
 
@@ -2189,6 +2475,11 @@ function pdfPedido(id) {
   if (ped.obs) {
     doc.setFontSize(10);
     doc.text(doc.splitTextToSize(`Observaciones: ${ped.obs}`, w - 80), 40, doc.lastAutoTable.finalY + 24);
+  }
+  if (archivosDe(ped).length) {
+    const y = doc.lastAutoTable.finalY + (ped.obs ? 56 : 24);
+    doc.setFontSize(10);
+    doc.text(doc.splitTextToSize(`Archivos adjuntos: ${archivosDe(ped).map((a) => a.nombre).join(", ")}`, w - 80), 40, y);
   }
   doc.save(`pedido_${ped.id}.pdf`);
 }

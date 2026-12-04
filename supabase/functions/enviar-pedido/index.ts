@@ -36,8 +36,15 @@ function esc(s: unknown) {
     .replace(/"/g, "&quot;");
 }
 
+function tamano(bytes: number) {
+  const n = Number(bytes) || 0;
+  if (n < 1024 * 1024) return `${Math.max(1, Math.ceil(n / 1024))} KB`;
+  return `${(n / 1024 / 1024).toFixed(1).replace(".", ",")} MB`;
+}
+
 function armarMail(ped: any) {
   const items: any[] = ped.pedido_items || [];
+  const archivos: any[] = ped.pedido_archivos || [];
   const fecha = new Date(ped.fecha).toLocaleString("es-AR", { timeZone: "America/Argentina/Buenos_Aires" });
   const urgente = ped.urgencia === "Urgente";
   const obraTxt = [ped.obra && `Obra: ${ped.obra}`, ped.orden_trabajo && `OT N° ${ped.orden_trabajo}`].filter(Boolean).join(" · ");
@@ -72,6 +79,7 @@ function armarMail(ped: any) {
       <tbody>${filas}</tbody>
     </table>
     ${ped.obs ? `<p style="margin-top:12px"><b>Observaciones:</b><br>${esc(ped.obs).replace(/\n/g, "<br>")}</p>` : ""}
+    ${archivos.length ? `<p style="margin-top:12px"><b>📎 Archivos adjuntos</b> <span style="color:#888">(abrirlos o descargarlos desde StockScanner → Pedidos)</span>:<br>${archivos.map((a) => `· ${esc(a.nombre)} <span style="color:#888">(${tamano(a.tamano)})</span>`).join("<br>")}</p>` : ""}
     <p style="margin-top:18px;color:#888;font-size:12px">Enviado automáticamente por StockScanner — Grupo Aixa.</p>
   </div>`;
 
@@ -91,7 +99,11 @@ function armarMail(ped: any) {
           (it.codigo ? ` (cód ${it.codigo})` : " (insumo nuevo)")
       )
       .join("\n") +
-    (ped.obs ? `\n\nObservaciones: ${ped.obs}` : "");
+    (ped.obs ? `\n\nObservaciones: ${ped.obs}` : "") +
+    (archivos.length
+      ? `\n\nArchivos adjuntos (abrirlos o descargarlos desde StockScanner → Pedidos):\n` +
+        archivos.map((a) => `- ${a.nombre} (${tamano(a.tamano)})`).join("\n")
+      : "");
 
   return { subject, html, text };
 }
@@ -141,6 +153,10 @@ Deno.serve(async (req) => {
 
   const { data: ped, error } = await sb.from("pedidos").select("*, pedido_items(*)").eq("id", pedidoId).single();
   if (error || !ped) return json({ error: "Pedido no encontrado" }, 404);
+
+  // archivos adjuntos (v7_archivos_pedidos.sql); si la tabla no existe, el mail sale igual sin ellos
+  const { data: archivos } = await sb.from("pedido_archivos").select("nombre, tamano").eq("pedido_id", pedidoId).order("id");
+  ped.pedido_archivos = archivos || [];
 
   const { subject, html, text } = armarMail(ped);
   try {

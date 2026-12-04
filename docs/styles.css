@@ -373,3 +373,20 @@ tr.tipo-ajuste td.tipo-cell { color: var(--yellow); }
 .badge-orange { background: rgba(249,115,22,.18); color: var(--accent2); }
 .icon-btn.btn-marcar { color: var(--accent2); font-weight: bold; }
 .icon-btn.btn-marcar:hover { color: var(--green); }
+
+/* Archivos adjuntos de pedidos */
+.ped-archivos { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; }
+.ped-arch { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+.ped-arch .pa-nombre { word-break: break-all; }
+.ped-arch.pa-nuevo .pa-nombre { color: var(--accent2); }
+.pa-btn {
+  background: var(--bg3); color: var(--fg); border: 1px solid var(--border); border-radius: 4px;
+  padding: 2px 8px; font-size: 11px; cursor: pointer; white-space: nowrap;
+}
+.pa-btn:hover { border-color: var(--accent); color: var(--accent); }
+.pa-btn.pa-del:hover { border-color: var(--red); color: var(--red); }
+.ped-arch-wrap { margin-top: 14px; border: 1px dashed var(--border); border-radius: 6px; padding: 10px; }
+.ped-arch-wrap.pa-drag { border-color: var(--accent); background: rgba(249,115,22,.06); }
+.ped-arch-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; font-size: 12px; font-weight: bold; color: var(--accent); }
+.ped-arch-head .muted { font-weight: normal; }
+#ped-arch-list { display: flex; flex-direction: column; gap: 4px; }

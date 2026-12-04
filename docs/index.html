@@ -135,6 +135,15 @@
       <label class="ped-obs-label">Observaciones
         <textarea id="ped-obs" rows="2" placeholder="Ej: entregar en planta, consultar precio…"></textarea>
       </label>
+      <div id="ped-arch-wrap" class="ped-arch-wrap hidden">
+        <div class="ped-arch-head">
+          <span>📎 Archivos / planos</span>
+          <button id="ped-arch-elegir" class="btn-tool" type="button">＋ Agregar archivos</button>
+          <span class="muted">o arrastralos acá · JPG, PNG, PDF, DWG, STL… hasta 50 MB c/u</span>
+        </div>
+        <input id="ped-arch-input" type="file" multiple class="hidden" />
+        <div id="ped-arch-list"></div>
+      </div>
       <p class="hint" id="ped-mail-hint">✉ Al confirmar se envía por mail a sergio@, leo@, marcelo@ y mauricio@grupoaixa.com.ar</p>
       <div class="modal-actions">
         <button id="ped-confirm" class="btn-accent">✉  Confirmar y enviar pedido</button>
